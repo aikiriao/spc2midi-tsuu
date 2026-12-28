@@ -114,26 +114,20 @@ impl SPC2MIDI2Window for BPMEditWindow {
         .width(Length::Fill)
         .align_y(alignment::Alignment::Center);
 
-        let controller = row![
-            tooltip(
-                button("Re-analyze").on_press(Message::ReceivedBPMAnalyzeRequest),
-                "Analyzing with Channel Mute",
-                tooltip::Position::Top,
-            ),
-        ]
+        let controller = row![tooltip(
+            button("Re-analyze").on_press(Message::ReceivedBPMAnalyzeRequest),
+            "Analyzing with Channel Mute",
+            tooltip::Position::Top,
+        ),]
         .spacing(10)
         .width(Length::Fill)
         .align_y(alignment::Alignment::Center);
 
         column![
-            index,
-            scrollable(
-                Column::from_vec(status_list)
-                    .spacing(5)
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-            ),
-            controller,
+            index.height(Length::FillPortion(1)),
+            scrollable(Column::from_vec(status_list).spacing(5).width(Length::Fill))
+                .height(Length::FillPortion(5)),
+            controller.height(Length::FillPortion(1))
         ]
         .into()
     }

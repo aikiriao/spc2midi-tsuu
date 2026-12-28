@@ -556,7 +556,7 @@ impl App {
             }
             Message::OpenBPMEditWindow => {
                 let (id, open) = window::open(window::Settings {
-                    size: iced::Size::new(500.0, 300.0),
+                    size: iced::Size::new(500.0, 200.0),
                     ..Default::default()
                 });
                 let window = BPMEditWindow::new(
