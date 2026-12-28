@@ -59,9 +59,20 @@ impl SPC2MIDI2Window for MIDIOutputConfigurationWindow {
         let content = column![
             row![
                 text("Tempo (BPM)"),
-                button("Edit BPM")
-                    .on_press(Message::OpenBPMEditWindow)
-                    .width(155)
+                {
+                    let mut tempo_text = "".to_string();
+                    for (nanosec, bpm) in &midi_output_configure.beats_per_minutes {
+                        if tempo_text.len() > 20 {
+                            tempo_text += "...";
+                            break;
+                        }
+                        tempo_text +=
+                            &format!("{:2.1}:{:.1} ", (*nanosec as f64) / 1e9, *bpm).to_string();
+                    }
+                    text(tempo_text)
+                        .align_x(alignment::Alignment::Start)
+                },
+                button("Edit Tempo").on_press(Message::OpenBPMEditWindow)
             ]
             .spacing(10)
             .padding(10)

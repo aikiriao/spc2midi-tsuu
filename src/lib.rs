@@ -559,8 +559,10 @@ impl App {
                     size: iced::Size::new(500.0, 300.0),
                     ..Default::default()
                 });
-                let window =
-                    BPMEditWindow::new(format!("Tempo (BPM) Edit"), self.midi_output_configure.clone());
+                let window = BPMEditWindow::new(
+                    format!("Tempo (BPM) Edit"),
+                    self.midi_output_configure.clone(),
+                );
                 self.windows.insert(id, Box::new(window));
                 return open.map(Message::BPMEditWindowOpened);
             }
@@ -1820,7 +1822,7 @@ impl App {
                 dsp_register,
             );
             let mut config = self.midi_output_configure.write().unwrap();
-            config.beats_per_minutes[0].1 = Self::round_bpm(bpm);
+            config.beats_per_minutes = vec![(0, Self::round_bpm(bpm))];
         }
 
         // 波形情報の読み込み
@@ -1955,6 +1957,45 @@ impl App {
         first_event_time_nanosec
     }
 
+    // 累積ティック数を計算
+    fn compute_total_elapsed_ticks(
+        config: &MIDIOutputConfigure,
+        first_event_time_nanosec: u64,
+        elapsed_time_nanosec: u64,
+    ) -> u64 {
+        let actual_nanosec = elapsed_time_nanosec + first_event_time_nanosec;
+
+        let mut total_ticks = 0.0;
+        for (i, &(begin_nanosec, bpm)) in config.beats_per_minutes.iter().enumerate() {
+            // 区間が経過時間より後なら終了
+            if begin_nanosec >= actual_nanosec {
+                break;
+            }
+
+            // 現在のテンポ区間での経過時間 or 終了時刻
+            let end_nanosec = config
+                .beats_per_minutes
+                .get(i + 1)
+                .map_or(actual_nanosec, |(t, _)| (*t).min(actual_nanosec));
+
+            // 積算区間の開始時刻
+            let start_nanosec = begin_nanosec.max(first_event_time_nanosec);
+
+            // 最初のイベントの前の時刻であればスキップ
+            if end_nanosec <= start_nanosec {
+                continue;
+            }
+
+            // ナノ秒あたりティック数
+            let ticks_per_nanosec = (bpm as f64) * (config.ticks_per_quarter as f64) / 60e9;
+
+            // 累積ティックに加算
+            total_ticks += ((end_nanosec - begin_nanosec) as f64) * ticks_per_nanosec;
+        }
+
+        total_ticks.round() as u64
+    }
+
     // トラックに指定時間分のMIDIイベントを出力
     fn dump_midi_events_to_track(
         config: &MIDIOutputConfigure,
@@ -1962,12 +2003,7 @@ impl App {
         spc: &mut spc700::spc::SPC<spc700::mididsp::MIDIDSP>,
         track: &mut rimd::Track,
     ) {
-        // ナノ秒当たりのティック数
-        // TODO: テンポチェンジ対応
-        let ticks_per_nanosec =
-            (config.beats_per_minutes[0].1 as f64) * (config.ticks_per_quarter as f64) / 60_000_000_000.0;
         let spc_64k_hz_cycle = config.spc_clockup_factor * CLOCK_TICK_CYCLE_64KHZ;
-        let mut previous_elapsed_ticks = 0;
         let mut cycle_count = 0;
 
         // 最初のイベント発生時刻まで空回し
@@ -1979,6 +2015,7 @@ impl App {
             total_elapsed_time_nanosec += CLOCK_TICK_CYCLE_32KHZ_NANOSEC;
         }
 
+        let mut previous_elapsed_ticks = 0;
         total_elapsed_time_nanosec = 0;
         while total_elapsed_time_nanosec < config.output_duration_msec * 1000_000 {
             // 32kHzタイマーティックするまで処理
@@ -1987,8 +2024,11 @@ impl App {
             // MIDI出力
             if let Some(out) = spc.clock_tick_dsp() {
                 // 開始時刻からの累計ティック数と前回のティック数から差分計算
-                let total_elapsed_ticks =
-                    ((total_elapsed_time_nanosec as f64) * ticks_per_nanosec).round() as u64;
+                let total_elapsed_ticks = Self::compute_total_elapsed_ticks(
+                    config,
+                    first_event_time_nanosec,
+                    total_elapsed_time_nanosec,
+                );
                 let delta_ticks = total_elapsed_ticks - previous_elapsed_ticks;
                 // メッセージ追記
                 for i in 0..out.num_messages {
@@ -2163,14 +2203,6 @@ impl App {
                 }
             }
 
-            // テンポ
-            // TODO: ここでテンポチェンジを入れる
-            let quarter_usec = (60_000_000.0 / config.beats_per_minutes[0].1) as u32;
-            smf.tracks[0].events.push(TrackEvent {
-                vtime: 0,
-                event: MidiEvent::Meta(MetaEvent::tempo_setting(quarter_usec)),
-            });
-
             // トラック全体で発生する最初のイベント時刻を探索
             let first_event_time_nanosec = if config.trim_leading_nonevents_period {
                 // SPC初期化・パラメータ設定
@@ -2185,6 +2217,22 @@ impl App {
             } else {
                 0
             };
+
+            // テンポチェンジ出力
+            {
+                let mut previous_elapsed_ticks = 0;
+                for (nanosec, bpm) in &config.beats_per_minutes {
+                    let total_elapsed_ticks =
+                        Self::compute_total_elapsed_ticks(&config, first_event_time_nanosec, *nanosec);
+                    let delta_ticks = total_elapsed_ticks - previous_elapsed_ticks;
+                    let quarter_usec = (60_000_000.0 / bpm) as u32;
+                    smf.tracks[0].events.push(TrackEvent {
+                        vtime: delta_ticks,
+                        event: MidiEvent::Meta(MetaEvent::tempo_setting(quarter_usec)),
+                    });
+                    previous_elapsed_ticks = total_elapsed_ticks;
+                }
+            }
 
             // MIDIチャンネルごとに出力
             for midi_ch in 0..16 {
