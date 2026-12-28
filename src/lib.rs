@@ -1,3 +1,4 @@
+mod bpm_edit_window;
 pub mod cli;
 mod device_setting_window;
 mod main_window;
@@ -10,6 +11,7 @@ mod srcn_ch_routing_window;
 mod srcn_window;
 mod types;
 
+use crate::bpm_edit_window::*;
 use crate::device_setting_window::*;
 use crate::main_window::*;
 use crate::midi_drum_channel_assignment_window::*;
@@ -125,6 +127,8 @@ pub enum Message {
     SRCNChannelRoutingWindowOpened(window::Id),
     OpenMIDIDrumChannelAssignmentWindow,
     MIDIDrumChannelAssignmentWindowOpened(window::Id),
+    OpenBPMEditWindow,
+    BPMEditWindowOpened(window::Id),
     OpenSPCLoadConfigrationWindow,
     SPCLoadConfigrationWindowOpened(window::Id),
     WindowClosed(window::Id),
@@ -177,7 +181,6 @@ pub enum Message {
     ReceivedSourceParameterUpdate,
     AudioOutputDeviceSelected(String),
     MIDIOutputPortSelected(String),
-    MIDIOutputBpmChanged(f32),
     MIDIOutputTicksPerQuarterChanged(u16),
     MIDIVolumeCurveChanged(VolumeCurve),
     MIDISystemChanged(MIDISystem),
@@ -189,9 +192,13 @@ pub enum Message {
     MIDIPartModeChanged(u8, MIDIPartMode),
     MuteChannel(u8, bool),
     SoloChannel(u8),
-    ReceivedBpmAnalyzeRequest,
-    ReceivedBpmDoubleButtonClicked,
-    ReceivedBpmHalfButtonClicked,
+    BPMChangedInList(usize, f32),
+    BPMBeginTimeChangedInList(usize, u64),
+    InsertNewBPMAddToList(usize),
+    RemoveBPMFromList(usize),
+    ReceivedBPMDoubleButtonClickedInList(usize),
+    ReceivedBPMHalfButtonClickedInList(usize),
+    ReceivedBPMAnalyzeRequest,
     ReceivedSRCNReanalyzeRequest,
     DisplaySourceIDTypeChanged(DisplaySourceIDType),
     DisplayNoteTypeChanged(DisplayNoteType),
@@ -547,6 +554,17 @@ impl App {
                 self.windows.insert(id, Box::new(window));
                 return open.map(Message::MIDIDrumChannelAssignmentWindowOpened);
             }
+            Message::OpenBPMEditWindow => {
+                let (id, open) = window::open(window::Settings {
+                    size: iced::Size::new(500.0, 300.0),
+                    ..Default::default()
+                });
+                let window =
+                    BPMEditWindow::new(format!("Tempo (BPM) Edit"), self.midi_output_configure.clone());
+                self.windows.insert(id, Box::new(window));
+                return open.map(Message::BPMEditWindowOpened);
+            }
+            Message::BPMEditWindowOpened(_id) => {}
             Message::MIDIDrumChannelAssignmentWindowOpened(_id) => {}
             Message::OpenSPCLoadConfigrationWindow => {
                 let (id, open) = window::open(window::Settings {
@@ -1209,11 +1227,6 @@ impl App {
                     None
                 };
             }
-            Message::MIDIOutputBpmChanged(bpm) => {
-                if let Ok(mut config) = self.midi_output_configure.write() {
-                    config.beats_per_minute = Self::round_bpm(bpm);
-                }
-            }
             Message::MIDIOutputTicksPerQuarterChanged(ticks) => {
                 if let Ok(mut config) = self.midi_output_configure.write() {
                     config.ticks_per_quarter = ticks;
@@ -1454,11 +1467,12 @@ impl App {
                     self.channel_mute_flags.store(new_flags, Ordering::Relaxed);
                 }
             }
-            Message::ReceivedBpmAnalyzeRequest => {
+            Message::ReceivedBPMAnalyzeRequest => {
                 if let Ok(mut config) = self.midi_output_configure.write() {
                     if let Some(spc_file) = &self.spc_file {
                         let channel_mute_flags = self.channel_mute_flags.load(Ordering::Relaxed);
-                        config.beats_per_minute = Self::estimate_bpm(
+                        // TODO: 設定した区間に応じて解析
+                        config.beats_per_minutes[0].1 = Self::estimate_bpm(
                             spc_file.header.duration as u32,
                             channel_mute_flags,
                             &spc_file.header.spc_register,
@@ -1468,18 +1482,55 @@ impl App {
                     }
                 }
             }
-            Message::ReceivedBpmDoubleButtonClicked => {
-                let mut config = self.midi_output_configure.write().unwrap();
-                let bpm = config.beats_per_minute * 2.0;
-                if bpm <= MAX_BEATS_PER_MINUTE as f32 {
-                    config.beats_per_minute = bpm;
+            Message::BPMChangedInList(index, bpm) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    config.beats_per_minutes[index].1 = Self::round_bpm(bpm);
                 }
             }
-            Message::ReceivedBpmHalfButtonClicked => {
-                let mut config = self.midi_output_configure.write().unwrap();
-                let bpm = config.beats_per_minute / 2.0;
-                if bpm >= MIN_BEATS_PER_MINUTE as f32 {
-                    config.beats_per_minute = bpm;
+            Message::BPMBeginTimeChangedInList(index, nanosec) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    let bpms = &config.beats_per_minutes;
+                    // 開始時刻が昇順になっているかチェック
+                    let prev_time = if index == 0 { 0 } else { bpms[index - 1].0 };
+                    let next_time = if index == (bpms.len() - 1) {
+                        (config.output_duration_msec as f64 * 1e6).round() as u64
+                    } else {
+                        bpms[index + 1].0
+                    };
+                    if bpms.len() > 1 && ((nanosec >= prev_time) && (nanosec <= next_time)) {
+                        config.beats_per_minutes[index].0 = nanosec;
+                    }
+                }
+            }
+            Message::InsertNewBPMAddToList(index) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    // 挿入元と同じ設定を利用
+                    let new_entry = config.beats_per_minutes[index].clone();
+                    config.beats_per_minutes.insert(index, new_entry);
+                }
+            }
+            Message::RemoveBPMFromList(index) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    // 先頭は消さない
+                    if index > 0 && config.beats_per_minutes.len() > 1 {
+                        config.beats_per_minutes.remove(index);
+                    }
+                }
+            }
+            Message::ReceivedBPMDoubleButtonClickedInList(index) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    let bpm = config.beats_per_minutes[index].1 * 2.0;
+                    if bpm <= MAX_BEATS_PER_MINUTE as f32 {
+                        config.beats_per_minutes[index].1 = bpm;
+                    }
+                }
+            }
+            Message::ReceivedBPMHalfButtonClickedInList(index) => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    let bpm = config.beats_per_minutes[index].1 / 2.0;
+                    if bpm >= MIN_BEATS_PER_MINUTE as f32 {
+                        config.beats_per_minutes[index].1 = bpm;
+                    }
                 }
             }
             Message::ReceivedSRCNReanalyzeRequest => {
@@ -1758,6 +1809,7 @@ impl App {
         }
 
         // BPM（テンポ）推定
+        // ファイルを開いたときは全体で1つのテンポのみ推定
         {
             let channel_mute_flags = self.channel_mute_flags.load(Ordering::Relaxed);
             let bpm = Self::estimate_bpm(
@@ -1768,7 +1820,7 @@ impl App {
                 dsp_register,
             );
             let mut config = self.midi_output_configure.write().unwrap();
-            config.beats_per_minute = Self::round_bpm(bpm);
+            config.beats_per_minutes[0].1 = Self::round_bpm(bpm);
         }
 
         // 波形情報の読み込み
@@ -1911,8 +1963,9 @@ impl App {
         track: &mut rimd::Track,
     ) {
         // ナノ秒当たりのティック数
+        // TODO: テンポチェンジ対応
         let ticks_per_nanosec =
-            (config.beats_per_minute as f64) * (config.ticks_per_quarter as f64) / 60_000_000_000.0;
+            (config.beats_per_minutes[0].1 as f64) * (config.ticks_per_quarter as f64) / 60_000_000_000.0;
         let spc_64k_hz_cycle = config.spc_clockup_factor * CLOCK_TICK_CYCLE_64KHZ;
         let mut previous_elapsed_ticks = 0;
         let mut cycle_count = 0;
@@ -2109,8 +2162,10 @@ impl App {
                     }
                 }
             }
+
             // テンポ
-            let quarter_usec = (60_000_000.0 / config.beats_per_minute) as u32;
+            // TODO: ここでテンポチェンジを入れる
+            let quarter_usec = (60_000_000.0 / config.beats_per_minutes[0].1) as u32;
             smf.tracks[0].events.push(TrackEvent {
                 vtime: 0,
                 event: MidiEvent::Meta(MetaEvent::tempo_setting(quarter_usec)),

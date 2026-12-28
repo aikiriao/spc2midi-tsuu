@@ -1,6 +1,6 @@
 use crate::types::*;
 use crate::Message;
-use iced::widget::{button, checkbox, column, combo_box, row, text, tooltip, Row};
+use iced::widget::{button, checkbox, column, combo_box, row, text, Row};
 use iced::{alignment, Element, Length};
 use iced_aw::number_input;
 use std::sync::{Arc, RwLock};
@@ -59,27 +59,9 @@ impl SPC2MIDI2Window for MIDIOutputConfigurationWindow {
         let content = column![
             row![
                 text("Tempo (BPM)"),
-                number_input(
-                    &midi_output_configure.beats_per_minute,
-                    (MIN_BEATS_PER_MINUTE as f32)..=(MAX_BEATS_PER_MINUTE as f32),
-                    Message::MIDIOutputBpmChanged,
-                )
-                .step(BPM_RESOLUTION),
-                tooltip(
-                    button("▼").on_press(Message::ReceivedBpmHalfButtonClicked),
-                    "Half BPM",
-                    tooltip::Position::Top,
-                ),
-                tooltip(
-                    button("▲").on_press(Message::ReceivedBpmDoubleButtonClicked),
-                    "Double BPM",
-                    tooltip::Position::Top,
-                ),
-                tooltip(
-                    button("Re-analyze").on_press(Message::ReceivedBpmAnalyzeRequest),
-                    "Analyzing with Channel Mute",
-                    tooltip::Position::Top,
-                ),
+                button("Edit BPM")
+                    .on_press(Message::OpenBPMEditWindow)
+                    .width(155)
             ]
             .spacing(10)
             .padding(10)
