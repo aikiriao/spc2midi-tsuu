@@ -294,7 +294,7 @@ pub fn estimate_bpm(onset_signal: &[f32], sampling_rate: f32) -> f32 {
 pub fn estimate_bpm_change_points(onset_signal: &[f32], sampling_rate: f32) -> Vec<(f32, f32)> {
     const FRAME_SIZE_SEC: f32 = 20.0;
     const HOP_SIZE_SEC: f32 = FRAME_SIZE_SEC / 20.0;
-    const MEDIAN_FILTER_SIZE: usize = 9;
+    const MEDIAN_FILTER_SIZE: usize = 15;
     const BPM_CHANGE_THRESHOLD: f32 = 10.0;
 
     let frame_size = (sampling_rate * FRAME_SIZE_SEC).round() as usize;
@@ -321,16 +321,13 @@ pub fn estimate_bpm_change_points(onset_signal: &[f32], sampling_rate: f32) -> V
 
     // 差分の絶対値が大きい所を変化点とみなして結果に
     let mut ret = vec![];
-    let mut current_bpm = bpm_seq[MEDIAN_FILTER_SIZE / 2].1; // メディアンフィルタの先頭に合わせる
-    ret.push((0.0, current_bpm));
+    ret.push((0.0, bpm_seq[MEDIAN_FILTER_SIZE / 2].1));// メディアンフィルタの先頭に合わせる
     for i in (MEDIAN_FILTER_SIZE / 2)..bpm_seq.len() {
-        let next_bpm = bpm_seq[i].1;
-        let maxb = current_bpm.max(next_bpm);
-        let minb = current_bpm.min(next_bpm);
+        let maxb = bpm_seq[i - 1].1.max(bpm_seq[i].1);
+        let minb = bpm_seq[i - 1].1.min(bpm_seq[i].1);
         // 倍数以外の変動、かつ変動が大きければ変化点とみなす
         if (maxb % minb) > BPM_CHANGE_THRESHOLD && (maxb - minb) > BPM_CHANGE_THRESHOLD {
             ret.push(bpm_seq[i]);
-            current_bpm = next_bpm;
         }
     }
 

@@ -1525,6 +1525,10 @@ impl App {
                             &spc_file.ram,
                             &spc_file.dsp_register,
                         );
+                        // 分析した区間で再度BPM計測
+                        return Task::perform(async {}, move |_| {
+                            Message::ReceivedBPMAnalyzeRequest
+                        });
                     }
                 }
             }

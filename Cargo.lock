@@ -4171,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "spc2midi-tsuu"
-version = "0.2.130"
+version = "0.2.131"
 dependencies = [
  "atomic_float",
  "clap",
