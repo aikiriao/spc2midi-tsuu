@@ -1,6 +1,6 @@
 use crate::types::*;
 use crate::Message;
-use iced::widget::{button, checkbox, column, combo_box, row, text, tooltip, Row};
+use iced::widget::{button, checkbox, column, combo_box, row, text, Row};
 use iced::{alignment, Element, Length};
 use iced_aw::number_input;
 use std::sync::{Arc, RwLock};
@@ -59,27 +59,20 @@ impl SPC2MIDI2Window for MIDIOutputConfigurationWindow {
         let content = column![
             row![
                 text("Tempo (BPM)"),
-                number_input(
-                    &midi_output_configure.beats_per_minute,
-                    (MIN_BEATS_PER_MINUTE as f32)..=(MAX_BEATS_PER_MINUTE as f32),
-                    Message::MIDIOutputBpmChanged,
-                )
-                .step(BPM_RESOLUTION),
-                tooltip(
-                    button("▼").on_press(Message::ReceivedBpmHalfButtonClicked),
-                    "Half BPM",
-                    tooltip::Position::Top,
-                ),
-                tooltip(
-                    button("▲").on_press(Message::ReceivedBpmDoubleButtonClicked),
-                    "Double BPM",
-                    tooltip::Position::Top,
-                ),
-                tooltip(
-                    button("Re-analyze").on_press(Message::ReceivedBpmAnalyzeRequest),
-                    "Analyzing with Channel Mute",
-                    tooltip::Position::Top,
-                ),
+                {
+                    let mut tempo_text = "".to_string();
+                    for (nanosec, bpm) in &midi_output_configure.beats_per_minutes {
+                        if tempo_text.len() > 20 {
+                            tempo_text += "...";
+                            break;
+                        }
+                        tempo_text +=
+                            &format!("{:2.1}:{:.1} ", (*nanosec as f64) / 1e9, *bpm).to_string();
+                    }
+                    text(tempo_text)
+                        .align_x(alignment::Alignment::Start)
+                },
+                button("Edit Tempo").on_press(Message::OpenBPMEditWindow)
             ]
             .spacing(10)
             .padding(10)

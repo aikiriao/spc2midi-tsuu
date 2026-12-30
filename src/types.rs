@@ -249,8 +249,8 @@ pub struct MIDIOutputConfigure {
     pub output_duration_msec: u64,
     /// MIDI再生パラメータ更新周期
     pub playback_parameter_update_period: u8,
-    /// BPM
-    pub beats_per_minute: f32,
+    /// 開始時間(ナノ秒)とBPMの組の列
+    pub beats_per_minutes: Vec<(u64, f32)>,
     /// 四分の一音符当たりのティック数
     pub ticks_per_quarter: u16,
     /// SPC700のクロックアップ倍率
@@ -315,7 +315,7 @@ impl MIDIOutputConfigure {
         Self {
             output_duration_msec: DEFAULT_OUTPUT_DURATION_MSEC,
             playback_parameter_update_period: DEFAULT_PLAYBACK_PARAMETER_UPDATE_PERIOD_MSEC,
-            beats_per_minute: DEFAULT_MIDI_BPM,
+            beats_per_minutes: vec![(0, DEFAULT_MIDI_BPM)],
             ticks_per_quarter: DEFAULT_MIDI_RESOLUSIONS,
             spc_clockup_factor: DEFAULT_SPC_CLOCKUP_FACTOR,
             volume_curve: VolumeCurve::SquareRoot,
