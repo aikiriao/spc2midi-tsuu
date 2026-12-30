@@ -290,6 +290,50 @@ pub fn estimate_bpm(onset_signal: &[f32], sampling_rate: f32) -> f32 {
     unreachable!("Failed to find max peak in tempo estimation!");
 }
 
+/// 超簡易テンポ変化点検出
+pub fn estimate_bpm_change_points(onset_signal: &[f32], sampling_rate: f32) -> Vec<(f32, f32)> {
+    const FRAME_SIZE_SEC: f32 = 20.0;
+    const HOP_SIZE_SEC: f32 = FRAME_SIZE_SEC / 20.0;
+    const MEDIAN_FILTER_SIZE: usize = 9;
+    const BPM_CHANGE_THRESHOLD: f32 = 10.0;
+
+    let frame_size = (sampling_rate * FRAME_SIZE_SEC).round() as usize;
+    let hop_size = (sampling_rate * HOP_SIZE_SEC).round() as usize;
+
+    // 分析幅で分析
+    let mut smpl = 0;
+    let mut bpm_seq = vec![];
+    while smpl + frame_size < onset_signal.len() {
+        let bpm = estimate_bpm(&onset_signal[smpl..(smpl + frame_size)], sampling_rate);
+        bpm_seq.push((smpl as f32 / sampling_rate, bpm));
+        smpl += hop_size;
+    }
+
+    // メディアンフィルタ適用
+    let bpms: Vec<f32> = bpm_seq.iter().map(|(_, b)| *b).collect();
+    for (i, window) in bpms.windows(MEDIAN_FILTER_SIZE).enumerate() {
+        let mut seq = window.to_vec();
+        let median = *seq
+            .select_nth_unstable_by(MEDIAN_FILTER_SIZE / 2, |a, b| a.total_cmp(b))
+            .1;
+        bpm_seq[i + MEDIAN_FILTER_SIZE / 2].1 = median;
+    }
+
+    // 差分の絶対値が大きい所を変化点とみなして結果に
+    let mut ret = vec![];
+    ret.push((0.0, bpm_seq[MEDIAN_FILTER_SIZE / 2].1)); // メディアンフィルタの先頭に合わせる
+    for i in (MEDIAN_FILTER_SIZE / 2)..bpm_seq.len() {
+        let maxb = bpm_seq[i].1.max(bpm_seq[i - 1].1);
+        let minb = bpm_seq[i].1.min(bpm_seq[i - 1].1);
+        // 倍数以外の変動、かつ変動が大きければ変化点とみなす
+        if (maxb % minb) > BPM_CHANGE_THRESHOLD && (maxb - minb) > BPM_CHANGE_THRESHOLD {
+            ret.push(bpm_seq[i]);
+        }
+    }
+
+    ret
+}
+
 /// パワースペクトルの計算
 pub fn compute_power_spectrum(signal: &Vec<f32>) -> Vec<f32> {
     // 分析範囲の切り出し（TODO: 要るか？）

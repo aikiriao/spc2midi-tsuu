@@ -114,11 +114,19 @@ impl SPC2MIDI2Window for BPMEditWindow {
         .width(Length::Fill)
         .align_y(alignment::Alignment::Center);
 
-        let controller = row![tooltip(
-            button("Re-analyze").on_press(Message::ReceivedBPMAnalyzeRequest),
-            "Analyzing with Channel Mute",
-            tooltip::Position::Top,
-        ),]
+        let controller = row![
+            tooltip(
+                button("Estimate Change Points")
+                    .on_press(Message::ReceivedBPMChangePointAnalyzeRequest),
+                "Analyzing Points with Channel Mute",
+                tooltip::Position::Top,
+            ),
+            tooltip(
+                button("Re-analyze BPM").on_press(Message::ReceivedBPMAnalyzeRequest),
+                "Analyzing BPM with Channel Mute",
+                tooltip::Position::Top,
+            ),
+        ]
         .spacing(10)
         .width(Length::Fill)
         .align_y(alignment::Alignment::Center);

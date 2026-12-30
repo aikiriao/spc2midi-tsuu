@@ -199,6 +199,7 @@ pub enum Message {
     ReceivedBPMDoubleButtonClickedInList(usize),
     ReceivedBPMHalfButtonClickedInList(usize),
     ReceivedBPMAnalyzeRequest,
+    ReceivedBPMChangePointAnalyzeRequest,
     ReceivedSRCNReanalyzeRequest,
     DisplaySourceIDTypeChanged(DisplaySourceIDType),
     DisplayNoteTypeChanged(DisplayNoteType),
@@ -1512,6 +1513,21 @@ impl App {
                     }
                 }
             }
+            Message::ReceivedBPMChangePointAnalyzeRequest => {
+                if let Ok(mut config) = self.midi_output_configure.write() {
+                    if let Some(spc_file) = &self.spc_file {
+                        let channel_mute_flags = self.channel_mute_flags.load(Ordering::Relaxed);
+                        config.beats_per_minutes = Self::estimate_bpm_change_points(
+                            0.0,
+                            spc_file.header.duration as f64,
+                            channel_mute_flags,
+                            &spc_file.header.spc_register,
+                            &spc_file.ram,
+                            &spc_file.dsp_register,
+                        );
+                    }
+                }
+            }
             Message::BPMChangedInList(index, bpm) => {
                 if let Ok(mut config) = self.midi_output_configure.write() {
                     config.beats_per_minutes[index].1 = Self::round_bpm(bpm);
@@ -1699,15 +1715,15 @@ impl App {
         (bpm / BPM_RESOLUTION).round() * BPM_RESOLUTION
     }
 
-    /// BPM（テンポ）推定
-    fn estimate_bpm(
+    /// BPM（テンポ）推定用のオンセット信号を作成
+    fn create_onset_signal(
         analyze_begin_sec: f64,
         analyze_duration_sec: f64,
         channel_mute_flags: u8,
         register: &SPCRegister,
         ram: &[u8],
         dsp_register: &[u8; 128],
-    ) -> f32 {
+    ) -> Vec<f32> {
         let analyze_begin_64khz_ticks = (analyze_begin_sec * 64000.0).round() as u32;
         let analyze_duration_64khz_ticks = (analyze_duration_sec * 64000.0).round() as u32;
 
@@ -1757,7 +1773,52 @@ impl App {
             tick64khz_count += 1;
         }
 
+        onset_signal
+    }
+
+    /// BPM（テンポ）推定
+    fn estimate_bpm(
+        analyze_begin_sec: f64,
+        analyze_duration_sec: f64,
+        channel_mute_flags: u8,
+        register: &SPCRegister,
+        ram: &[u8],
+        dsp_register: &[u8; 128],
+    ) -> f32 {
+        let onset_signal = Self::create_onset_signal(
+            analyze_begin_sec,
+            analyze_duration_sec,
+            channel_mute_flags,
+            register,
+            ram,
+            dsp_register,
+        );
         Self::round_bpm(estimate_bpm(&onset_signal, 64_000.0))
+    }
+
+    /// BPMの変化点検出
+    fn estimate_bpm_change_points(
+        analyze_begin_sec: f64,
+        analyze_duration_sec: f64,
+        channel_mute_flags: u8,
+        register: &SPCRegister,
+        ram: &[u8],
+        dsp_register: &[u8; 128],
+    ) -> Vec<(u64, f32)> {
+        let onset_signal = Self::create_onset_signal(
+            analyze_begin_sec,
+            analyze_duration_sec,
+            channel_mute_flags,
+            register,
+            ram,
+            dsp_register,
+        );
+        let change_points = estimate_bpm_change_points(&onset_signal, 64_000.0);
+        // 秒をナノ秒単位に直す
+        change_points
+            .iter()
+            .map(|(t, b)| (((*t as f64) * 1e9).round() as u64, *b))
+            .collect()
     }
 
     /// 音源ソースの解析
