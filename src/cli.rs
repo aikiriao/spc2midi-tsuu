@@ -1,6 +1,5 @@
 use crate::*;
 use clap::Parser;
-use rimd::SMFWriter;
 use std::error;
 use std::fs::File;
 use std::io::BufWriter;
@@ -83,11 +82,8 @@ pub fn cli_main() -> Result<(), Box<dyn error::Error>> {
 
     // MIDIを出力
     if let Some(output_smf) = &args.output_smf {
-        let smf = app.create_smf().expect("Failed to generate SMF");
-        let writer = SMFWriter::from_smf(smf);
-        writer
-            .write_to_file(output_smf)
-            .expect("Failed to write SMF");
+        let smf_bytes = app.create_smf().expect("Failed to generate SMF");
+        std::fs::write(output_smf, &smf_bytes).expect("Failed to write SMF");
     }
 
     // JSONを出力
