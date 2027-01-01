@@ -28,10 +28,9 @@ use iced::keyboard::key::Named;
 use iced::widget::{center, space};
 use iced::{event, window, Subscription, Task, Theme};
 use midir::{MidiOutput, MidiOutputConnection};
+use midly::num::{u15, u24, u28, u4};
+use midly::{stream::MidiStream, MetaMessage, MidiMessage, Smf, Track, TrackEvent, TrackEventKind};
 use rfd::AsyncFileDialog;
-use rimd::{
-    Event as MidiEvent, MetaEvent, MidiMessage, SMFFormat, SMFWriter, Track, TrackEvent, SMF,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -668,11 +667,11 @@ impl App {
             },
             Message::SaveSMF => {
                 if let Some(path) = &self.spc_file_path {
-                    if let Some(smf) = self.create_smf() {
+                    if let Some(smf_bytes) = self.create_smf() {
                         return Task::perform(
                             save_smf(
                                 path.file_stem().unwrap().to_str().unwrap().to_owned() + ".mid",
-                                smf,
+                                smf_bytes,
                             ),
                             Message::SMFSaved,
                         );
@@ -1904,11 +1903,12 @@ impl App {
     }
 
     // トラックに指定時間分のMIDIイベントを出力
-    fn dump_midi_events_to_track(
+    fn dump_midi_events_to_track<'a>(
         config: &MIDIOutputConfigure,
         first_event_time_nanosec: u64,
         spc: &mut spc700::spc::SPC<spc700::mididsp::MIDIDSP>,
-        track: &mut rimd::Track,
+        track: &mut midly::Track<'a>,
+        arena: &'a midly::Arena,
     ) {
         // ナノ秒当たりのティック数
         let ticks_per_nanosec =
@@ -1926,6 +1926,7 @@ impl App {
             total_elapsed_time_nanosec += CLOCK_TICK_CYCLE_32KHZ_NANOSEC;
         }
 
+        let mut stream = MidiStream::new();
         total_elapsed_time_nanosec = 0;
         while total_elapsed_time_nanosec < config.output_duration_msec * 1000_000 {
             // 32kHzタイマーティックするまで処理
@@ -1940,11 +1941,12 @@ impl App {
                 // メッセージ追記
                 for i in 0..out.num_messages {
                     let msg = out.messages[i];
-                    track.events.push(TrackEvent {
-                        vtime: if i == 0 { delta_ticks } else { 0 },
-                        event: MidiEvent::Midi(MidiMessage::from_bytes(
-                            msg.data[..msg.length].to_vec(),
-                        )),
+                    stream.feed(&msg.data[..msg.length], |event| {
+                        let track_event = event.as_track_event(arena);
+                        track.push(TrackEvent {
+                            delta: u28::from(if i == 0 { delta_ticks as u32 } else { 0 }),
+                            kind: track_event,
+                        });
                     });
                 }
                 previous_elapsed_ticks = total_elapsed_ticks;
@@ -1953,35 +1955,20 @@ impl App {
 
         // 終端でノートオフが漏れているチャンネルにノートオフを送信
         {
-            /// MIDIメッセージ：ノートオン
-            const MIDIMSG_NOTE_ON: u8 = 0x90;
-            /// MIDIメッセージ：ノートオフ
-            const MIDIMSG_NOTE_OFF: u8 = 0x80;
-
             // ノートオンで終わっているノートリスト
             let mut noteon_ch_notes = vec![];
-            let mut status_byte = 0;
-            for e in &track.events {
-                match &e.event {
-                    MidiEvent::Midi(msg) => {
-                        // ランニングステータスの更新
-                        if msg.data.len() == 3 {
-                            status_byte = msg.data[0];
-                        }
-                        // チャンネルとノート番号の組
-                        let ch_note = if msg.data.len() == 3 {
-                            (status_byte & 0xF, msg.data[1])
-                        } else {
-                            (status_byte & 0xF, msg.data[0])
-                        };
-                        // ステータスバイトからノートオン・ノートオフ判定
-                        match status_byte & 0xF0 {
-                            MIDIMSG_NOTE_ON => {
-                                noteon_ch_notes.push(ch_note);
+            for e in track.iter() {
+                match e.kind {
+                    TrackEventKind::Midi { channel, message } => {
+                        // ノートオン・ノートオフ判定
+                        match message {
+                            MidiMessage::NoteOn { key, .. } => {
+                                // ノートオンでチャンネルとキーを記録
+                                noteon_ch_notes.push((channel, key));
                             }
-                            MIDIMSG_NOTE_OFF => {
+                            MidiMessage::NoteOff { key, .. } => {
                                 // ノートオフが打たれたら除外
-                                noteon_ch_notes.retain(|&x| x != ch_note);
+                                noteon_ch_notes.retain(|&x| x != (channel, key));
                             }
                             _ => {}
                         }
@@ -1992,36 +1979,37 @@ impl App {
 
             // ノートオンが送信されて終わっているチャンネルにノートオフを送信
             for (ch, note) in noteon_ch_notes {
-                track.events.push(TrackEvent {
-                    vtime: 0,
-                    event: MidiEvent::Midi(MidiMessage::from_bytes(
-                        [MIDIMSG_NOTE_OFF | ch as u8, note, 0].to_vec(),
-                    )),
+                track.push(TrackEvent {
+                    delta: 0.into(),
+                    kind: TrackEventKind::Midi {
+                        channel: u4::from(ch),
+                        message: MidiMessage::NoteOff {
+                            key: note,
+                            vel: 0.into(),
+                        },
+                    },
                 });
             }
         }
     }
 
-    // SMFを作成
-    pub fn create_smf(&self) -> Option<SMF> {
+    // SMFをシリアライズしたデータ作成
+    pub fn create_smf(&self) -> Option<Vec<u8>> {
         if let Some(spc_file) = &self.spc_file {
             let config = self.midi_output_configure.read().unwrap();
             let params = self.source_parameter.read().unwrap();
+            let infos = self.source_infos.read().unwrap();
+            let arena = midly::Arena::new();
 
-            let mut smf = SMF {
-                format: SMFFormat::MultiTrack,
-                tracks: Vec::new(),
-                division: config.ticks_per_quarter as i16,
-            };
+            let mut smf = Smf::new(midly::Header {
+                format: midly::Format::Parallel,
+                timing: midly::Timing::Metrical(u15::from(config.ticks_per_quarter)),
+            });
 
             // SPCの作成
             let mut spc: spc700::spc::SPC<spc700::mididsp::MIDIDSP> = SPC::new();
 
-            smf.tracks.push(Track {
-                copyright: None,
-                name: Some(String::from_utf8_lossy(&spc_file.header.music_title).to_string()),
-                events: Vec::new(),
-            });
+            smf.tracks.push(midly::Track::new());
 
             // メタイベントの設定
             // MIDIシステムの設定
@@ -2035,9 +2023,9 @@ impl App {
             if let Some(mut sysex) = sysex_msg {
                 // System Exclusiveのサイズを付加
                 sysex.insert(1, sysex.len() as u8 - 1u8);
-                smf.tracks[0].events.push(TrackEvent {
-                    vtime: 0,
-                    event: MidiEvent::Midi(MidiMessage::from_bytes(sysex)),
+                smf.tracks[0].push(TrackEvent {
+                    delta: 0.into(),
+                    kind: TrackEventKind::SysEx(arena.add_vec(sysex)),
                 });
             }
             // ドラムチャンネルの設定
@@ -2101,9 +2089,9 @@ impl App {
                             };
                             // System Exclusiveのサイズを付加
                             sysex.insert(1, sysex.len() as u8 - 1u8);
-                            smf.tracks[0].events.push(TrackEvent {
-                                vtime: 0,
-                                event: MidiEvent::Midi(MidiMessage::from_bytes(sysex)),
+                            smf.tracks[0].push(TrackEvent {
+                                delta: 0.into(),
+                                kind: TrackEventKind::SysEx(arena.add_vec(sysex)),
                             });
                         }
                     }
@@ -2111,9 +2099,14 @@ impl App {
             }
             // テンポ
             let quarter_usec = (60_000_000.0 / config.beats_per_minute) as u32;
-            smf.tracks[0].events.push(TrackEvent {
-                vtime: 0,
-                event: MidiEvent::Meta(MetaEvent::tempo_setting(quarter_usec)),
+            smf.tracks[0].push(TrackEvent {
+                delta: 0.into(),
+                kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::from(quarter_usec))),
+            });
+            // 先頭トラックの終端を追記
+            smf.tracks[0].push(TrackEvent {
+                delta: 0.into(),
+                kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
             });
 
             // トラック全体で発生する最初のイベント時刻を探索
@@ -2140,12 +2133,6 @@ impl App {
                     continue;
                 }
 
-                let mut track = Track {
-                    copyright: None,
-                    name: None,
-                    events: Vec::new(),
-                };
-
                 // SPC初期化
                 spc.initialize(
                     &spc_file.header.spc_register,
@@ -2160,13 +2147,14 @@ impl App {
                 let mut track_names = vec![];
                 let mut exist_routing_in_track = false;
                 for (srn_no, param) in params.iter() {
+                    let source_info = infos.get(srn_no).unwrap();
                     let mut exist_routing = false;
                     for ch in 0..8 {
                         if param.channel_routing[ch] != midi_ch as u8 {
                             let value = 0x80 | ((ch << 4) as u8) | param.channel_routing[ch];
                             write_dsp_register(&mut spc, DSP_ADDRESS_SRCN_TARGET, *srn_no);
                             write_dsp_register(&mut spc, DSP_ADDRESS_SRCN_CHANNEL_ROUTING, value);
-                        } else {
+                        } else if source_info.using_channel[ch] {
                             exist_routing = true;
                         }
                     }
@@ -2180,12 +2168,14 @@ impl App {
 
                 // トラックに出力
                 if exist_routing_in_track {
+                    let mut track = Track::new();
+
                     // トラックに含まれる名前を連結してメタイベントに登録
                     if track_names.len() > 0 {
-                        track.events.push(TrackEvent {
-                            vtime: 0,
-                            event: MidiEvent::Meta(MetaEvent::sequence_or_track_name(
-                                track_names.join("/"),
+                        track.push(TrackEvent {
+                            delta: 0.into(),
+                            kind: TrackEventKind::Meta(MetaMessage::TrackName(
+                                arena.add_vec(track_names.join("/").as_bytes().to_vec()),
                             )),
                         });
                     }
@@ -2194,8 +2184,14 @@ impl App {
                         first_event_time_nanosec,
                         &mut spc,
                         &mut track,
+                        &arena,
                     );
-                    if track.events.len() > 0 {
+                    if track.len() > 0 {
+                        // トラックエンドを追記
+                        track.push(TrackEvent {
+                            delta: 0.into(),
+                            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+                        });
                         smf.tracks.push(track);
                     }
                 }
@@ -2204,18 +2200,13 @@ impl App {
             // ドラム音色をサンプル単位でトラックに分割
             if config.split_drum_into_separate_tracks {
                 for (srn_no, param) in params.iter() {
+                    let source_info = infos.get(srn_no).unwrap();
                     if (param.program.clone() as u8) >= 0x80 {
                         for midi_ch in 0..16 {
                             // ドラム音色を含まないチャンネルはスキップ
                             if !config.part_mode[midi_ch].is_drum_part() {
                                 continue;
                             }
-
-                            let mut track = Track {
-                                copyright: None,
-                                name: None,
-                                events: Vec::new(),
-                            };
 
                             // SPC初期化
                             spc.initialize(
@@ -2251,19 +2242,22 @@ impl App {
                                         DSP_ADDRESS_SRCN_CHANNEL_ROUTING,
                                         value,
                                     );
-                                } else {
+                                } else if source_info.using_channel[ch] {
                                     exist_routing = true;
                                 }
                             }
 
                             // トラックに出力
                             if exist_routing {
+                                let mut track = Track::new();
+
                                 // トラック名があれば追加
                                 if param.instrument_name != "" {
-                                    track.events.push(TrackEvent {
-                                        vtime: 0,
-                                        event: MidiEvent::Meta(MetaEvent::sequence_or_track_name(
-                                            param.instrument_name.clone(),
+                                    track.push(TrackEvent {
+                                        delta: 0.into(),
+                                        kind: TrackEventKind::Meta(MetaMessage::TrackName(
+                                            arena
+                                                .add_vec(param.instrument_name.as_bytes().to_vec()),
                                         )),
                                     });
                                 }
@@ -2272,8 +2266,14 @@ impl App {
                                     first_event_time_nanosec,
                                     &mut spc,
                                     &mut track,
+                                    &arena,
                                 );
-                                if track.events.len() > 0 {
+                                if track.len() > 0 {
+                                    // トラックエンドを追記
+                                    track.push(TrackEvent {
+                                        delta: 0.into(),
+                                        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+                                    });
                                     smf.tracks.push(track);
                                 }
                             }
@@ -2282,7 +2282,12 @@ impl App {
                 }
             }
 
-            Some(smf)
+            // SMFをVec<u8>にシリアライズ
+            let mut smf_bytes = Vec::new();
+            match smf.write_std(&mut smf_bytes) {
+                Ok(()) => Some(smf_bytes),
+                _ => None,
+            }
         } else {
             None
         }
@@ -3115,7 +3120,7 @@ async fn load_file(path: impl Into<PathBuf>) -> Result<(PathBuf, LoadedFile), Er
     return Err(Error::IoError(io::ErrorKind::Unsupported));
 }
 
-async fn save_smf(default_file_name: String, smf: SMF) -> Result<(), Error> {
+async fn save_smf(default_file_name: String, smf_bytes: Vec<u8>) -> Result<(), Error> {
     let picked_file = AsyncFileDialog::new()
         .set_file_name(default_file_name)
         .set_title("Save to a MIDI file...")
@@ -3124,8 +3129,7 @@ async fn save_smf(default_file_name: String, smf: SMF) -> Result<(), Error> {
         .await
         .ok_or(Error::DialogClosed)?;
 
-    let writer = SMFWriter::from_smf(smf);
-    match writer.write_to_file(picked_file.path()) {
+    match std::fs::write(picked_file.path(), &smf_bytes) {
         Ok(()) => Ok(()),
         _ => Err(Error::DialogClosed),
     }
