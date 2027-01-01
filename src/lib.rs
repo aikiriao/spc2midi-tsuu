@@ -1998,6 +1998,7 @@ impl App {
         if let Some(spc_file) = &self.spc_file {
             let config = self.midi_output_configure.read().unwrap();
             let params = self.source_parameter.read().unwrap();
+            let infos = self.source_infos.read().unwrap();
             let arena = midly::Arena::new();
 
             let mut smf = Smf::new(midly::Header {
@@ -2132,8 +2133,6 @@ impl App {
                     continue;
                 }
 
-                let mut track = Track::new();
-
                 // SPC初期化
                 spc.initialize(
                     &spc_file.header.spc_register,
@@ -2148,13 +2147,14 @@ impl App {
                 let mut track_names = vec![];
                 let mut exist_routing_in_track = false;
                 for (srn_no, param) in params.iter() {
+                    let source_info = infos.get(srn_no).unwrap();
                     let mut exist_routing = false;
                     for ch in 0..8 {
                         if param.channel_routing[ch] != midi_ch as u8 {
                             let value = 0x80 | ((ch << 4) as u8) | param.channel_routing[ch];
                             write_dsp_register(&mut spc, DSP_ADDRESS_SRCN_TARGET, *srn_no);
                             write_dsp_register(&mut spc, DSP_ADDRESS_SRCN_CHANNEL_ROUTING, value);
-                        } else {
+                        } else if source_info.using_channel[ch] {
                             exist_routing = true;
                         }
                     }
@@ -2168,6 +2168,8 @@ impl App {
 
                 // トラックに出力
                 if exist_routing_in_track {
+                    let mut track = Track::new();
+
                     // トラックに含まれる名前を連結してメタイベントに登録
                     if track_names.len() > 0 {
                         track.push(TrackEvent {
@@ -2198,14 +2200,13 @@ impl App {
             // ドラム音色をサンプル単位でトラックに分割
             if config.split_drum_into_separate_tracks {
                 for (srn_no, param) in params.iter() {
+                    let source_info = infos.get(srn_no).unwrap();
                     if (param.program.clone() as u8) >= 0x80 {
                         for midi_ch in 0..16 {
                             // ドラム音色を含まないチャンネルはスキップ
                             if !config.part_mode[midi_ch].is_drum_part() {
                                 continue;
                             }
-
-                            let mut track = Track::new();
 
                             // SPC初期化
                             spc.initialize(
@@ -2241,19 +2242,22 @@ impl App {
                                         DSP_ADDRESS_SRCN_CHANNEL_ROUTING,
                                         value,
                                     );
-                                } else {
+                                } else if source_info.using_channel[ch] {
                                     exist_routing = true;
                                 }
                             }
 
                             // トラックに出力
                             if exist_routing {
+                                let mut track = Track::new();
+
                                 // トラック名があれば追加
                                 if param.instrument_name != "" {
                                     track.push(TrackEvent {
                                         delta: 0.into(),
                                         kind: TrackEventKind::Meta(MetaMessage::TrackName(
-                                            param.instrument_name.as_bytes(),
+                                            arena
+                                                .add_vec(param.instrument_name.as_bytes().to_vec()),
                                         )),
                                     });
                                 }
