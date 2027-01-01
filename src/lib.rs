@@ -2102,6 +2102,11 @@ impl App {
                 delta: 0.into(),
                 kind: TrackEventKind::Meta(MetaMessage::Tempo(u24::from(quarter_usec))),
             });
+            // 先頭トラックの終端を追記
+            smf.tracks[0].push(TrackEvent {
+                delta: 0.into(),
+                kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+            });
 
             // トラック全体で発生する最初のイベント時刻を探索
             let first_event_time_nanosec = if config.trim_leading_nonevents_period {
@@ -2180,6 +2185,11 @@ impl App {
                         &arena,
                     );
                     if track.len() > 0 {
+                        // トラックエンドを追記
+                        track.push(TrackEvent {
+                            delta: 0.into(),
+                            kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+                        });
                         smf.tracks.push(track);
                     }
                 }
@@ -2255,6 +2265,11 @@ impl App {
                                     &arena,
                                 );
                                 if track.len() > 0 {
+                                    // トラックエンドを追記
+                                    track.push(TrackEvent {
+                                        delta: 0.into(),
+                                        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+                                    });
                                     smf.tracks.push(track);
                                 }
                             }
